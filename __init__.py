@@ -12,6 +12,7 @@ def register():
     Pool.register(
         sale.Sale,
         sale.SaleIgnoredInvoiceLine,
+        invoice.Invoice,
         invoice.InvoiceLine,
         party.Party,
         module='sale_invoice_line_standalone', type_='model')
