@@ -4,9 +4,8 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from proteus import Model
-from trytond.modules.account.tests.tools import (create_chart,
-                                                 create_fiscalyear,
-                                                 get_accounts)
+from trytond.modules.account.tests.tools import (
+    create_chart, create_fiscalyear, create_tax, get_accounts)
 from trytond.modules.account_invoice.tests.tools import (
     create_payment_term, set_fiscalyear_invoice_sequences)
 from trytond.modules.company.tests.tools import create_company, get_company
@@ -81,6 +80,8 @@ class Test(unittest.TestCase):
         customer = Party(name='Customer')
         customer.sale_invoice_grouping_method = 'standalone'
         customer.save()
+        regular_customer = Party(name='Regular customer')
+        regular_customer.save()
 
         # Get stock locations
         Location = Model.get('stock.location')
@@ -96,6 +97,9 @@ class Test(unittest.TestCase):
         account_category.accounting = True
         account_category.account_expense = expense
         account_category.account_revenue = revenue
+        tax = create_tax(Decimal('.1'))
+        tax.save()
+        account_category.customer_taxes.append(tax)
         account_category.save()
 
         # Create product
@@ -123,6 +127,20 @@ class Test(unittest.TestCase):
         config.user = sale_user.id
         Sale = Model.get('sale.sale')
         SaleLine = Model.get('sale.line')
+        # Processing a sale must not request a lock on the invoice it creates.
+        InvoiceModel = config.pool.get('account.invoice')
+        regular_sale = Sale(party=regular_customer, invoice_method='order')
+        line = regular_sale.lines.new()
+        line.product = product
+        line.quantity = 2
+        regular_sale.click('quote')
+        with patch.object(InvoiceModel, 'lock') as lock:
+            regular_sale.click('confirm')
+            lock.assert_not_called()
+        regular_invoice, = regular_sale.invoices
+        self.assertEqual(regular_invoice.tax_amount, Decimal('2'))
+        self.assertEqual(regular_invoice.total_amount, Decimal('22'))
+
         sale = Sale()
         sale.party = customer
         sale.payment_term = payment_term
@@ -192,7 +210,9 @@ class Test(unittest.TestCase):
         self.assertEqual(len(invoice.lines.find()), 3)
         line1 = invoice.lines.find()[0]
         invoice.lines.append(line1)
-        invoice.save()
+        with patch.object(InvoiceModel, 'lock') as lock:
+            invoice.save()
+            lock.assert_not_called()
         config.user = sale_user.id
         sale.reload()
         self.assertEqual(len(sale.invoices), 1)
@@ -205,8 +225,49 @@ class Test(unittest.TestCase):
         self.assertEqual(len(invoice.lines.find()), 2)
         _ = [invoice.lines.append(l) for l in invoice.lines.find()]
         invoice.save()
-        _ = invoice.lines.pop()
+        detached = invoice.lines.pop()
         invoice.save()
+        remaining, = invoice.lines
+        self.assertEqual(invoice.tax_amount, remaining.amount / 10)
+
+        # Moving the last line directly must update both invoices.
+        InvoiceLine = Model.get('account.invoice.line')
+        line1.reload()
+        first_invoice = line1.invoice
+        InvoiceLine._proxy.write([remaining.id], {'invoice': first_invoice.id},
+            config.context)
+        invoice.reload()
+        self.assertFalse(invoice.lines)
+        self.assertFalse(invoice.taxes)
+        first_invoice.reload()
+        self.assertEqual(first_invoice.tax_amount,
+            (line1.amount + remaining.amount) / 10)
+        InvoiceLine._proxy.write([remaining.id], {'invoice': None},
+            config.context)
+        first_invoice.reload()
+        self.assertEqual(first_invoice.tax_amount, line1.amount / 10)
+        # Replacing the sole line in one save keeps the invoice.
+        first_invoice.lines.pop()
+        first_invoice.lines.append(InvoiceLine(detached.id))
+        first_invoice.save()
+        self.assertEqual(first_invoice.tax_amount, detached.amount / 10)
+        # A new invoice can also take the last line from an existing one.
+        replacement = Invoice(type='out', party=customer)
+        replacement.lines.append(InvoiceLine(detached.id))
+        replacement.save()
+        first_invoice.reload()
+        self.assertFalse(first_invoice.lines)
+        self.assertFalse(first_invoice.taxes)
+        self.assertEqual(replacement.tax_amount, detached.amount / 10)
+        replacement.lines.pop()
+        replacement.lines.new(type='comment', description='Replacement')
+        replacement.save()
+        comment, = replacement.lines
+        self.assertFalse(replacement.taxes)
+        comment.delete()
+        replacement.reload()
+        self.assertFalse(replacement.lines)
+        self.assertFalse(replacement.taxes)
 
         # create sale and manual invoice
         config.user = sale_user.id
