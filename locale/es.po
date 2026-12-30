@@ -65,3 +65,7 @@ msgstr "Cancelar"
 msgctxt "wizard_button:sale.handle.invoice.exception,ask,handle:"
 msgid "Ok"
 msgstr "Aceptar"
+
+msgctxt "model:sale.sale-ignored-account.invoice.line,string:"
+msgid "Sale - Ignored - Account Invoice Line"
+msgstr "Venta - Línea de factura ignorada"
